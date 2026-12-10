@@ -228,7 +228,9 @@ void update_settings(struct plplay *p, const struct pl_frame *target)
 
             bool fullscreen = window_is_fullscreen(p->win);
             p->toggle_fullscreen = nk_checkbox_label(nk, "Fullscreen", &fullscreen);
+            nk_spacing(nk, 1);
             nk_property_float(nk, "Corner rounding", 0.0, &par->corner_rounding, 1.0, 0.1, 0.01);
+            nk_property_float(nk, "Edge feather", 0, &par->edge_feather, 100.0, 1, 0.1);
 
             struct nk_colorf bg = {
                 par->background_color[0],
@@ -450,21 +452,13 @@ void update_settings(struct plplay *p, const struct pl_frame *target)
                             &mpar->search_radius_coarse, 32, 1, 1);
             nk_property_int(nk, "Fine search radius", 0,
                             &mpar->search_radius_fine, 32, 1, 1);
-            nk_property_float(nk, "Occlusion fill threshold", 0.0,
-                              &mpar->fill_threshold, 1.0, 0.05, 0.01);
-            nk_property_float(nk, "Resolution scale", 0.1, &mpar->scale,
-                              1.0, 0.05, 0.01);
-
-            switch (ipar->algo) {
-            case PL_FRAME_INTERP_GATHER:
-                nk_property_float(nk, "Gather mix blend", 0.0,
-                                  &ipar->gather_mix_blend, 1.0, 0.05, 0.01);
-                ipar->bicubic = nk_check_label(nk, "Bicubic", ipar->bicubic);
-                break;
-            default:
-                break;
-            }
-
+            nk_property_float(nk, "Inpaint threshold", 0.0,
+                              &mpar->inpaint_threshold, 1.0, 0.05, 0.01);
+            nk_property_float(nk, "Resolution scale", 0.5, &mpar->scale,
+                              1.0, 0.10, 0.01);
+            nk_property_float(nk, "Strength", -1.0, &ipar->strength, 1.0,
+                              0.05, 0.01);
+            nk_property_int(nk, "Trace steps", 0, &ipar->trace_steps, 16, 1, 1);
             nk_tree_pop(nk);
         }
 

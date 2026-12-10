@@ -34,7 +34,7 @@ struct cached_frame {
     struct pl_color_repr repr;
     struct pl_icc_profile profile;
     pl_rect2df crop;
-    float src_scale; // resolution of the source relative to `tex`
+    float src_scale; // effective upscaling ratio relative to the input
     pl_tex tex;
     int comps;
     bool evict; // for garbage collection
@@ -414,6 +414,11 @@ struct pass_state {
     struct {
         bool target, image, prev, next, enhancement_layer;
     } acquired;
+
+    // Frames that had their `acquire_overlays` called
+    struct {
+        bool target, image;
+    } overlays_acquired;
 };
 
 static void find_fbo_format(struct pass_state *pass)
@@ -1089,6 +1094,9 @@ static void draw_overlays(struct pass_state *pass, pl_tex fbo,
         }
     }
 }
+
+static void acquire_overlays(struct pass_state *pass, struct pl_frame *frame,
+                             bool *acquired);
 
 static pl_tex get_hook_tex(void *priv, int width, int height)
 {
@@ -2862,8 +2870,8 @@ static void translate_srgb_color(float out_color[3], const float in_color[3],
 static bool pass_output_target(struct pass_state *pass)
 {
     const struct pl_render_params *params = pass->params;
-    const struct pl_frame *image = &pass->image;
-    const struct pl_frame *target = &pass->target;
+    struct pl_frame *image = &pass->image;
+    struct pl_frame *target = &pass->target;
     const struct pl_plane *ref = &target->planes[pass->dst_ref];
     pl_renderer rr = pass->rr;
 
@@ -2889,29 +2897,37 @@ static bool pass_output_target(struct pass_state *pass)
         }
     }
 
-    // Both of these act as an alpha mask applied on top of the image
+    // All of these act as an alpha mask applied on top of the image
     const float opacity = 1.0f - PL_CLAMP(params->transparency, 0.0f, 1.0f);
-    if (params->corner_rounding > 0.0f || opacity < 1.0f) {
+    const bool shaped = params->corner_rounding > 0.0f || params->edge_feather > 0.0f;
+    if (shaped || opacity < 1.0f) {
         pl_shader sh = img_sh(pass, img);
         GLSL("float mask = "$"; \n", SH_FLOAT_DYN(opacity));
 
-        if (params->corner_rounding > 0.0f) {
+        if (shaped) {
             const float out_w2 = fabsf(pl_rect_w(target->crop)) / 2.0f;
             const float out_h2 = fabsf(pl_rect_h(target->crop)) / 2.0f;
             const float radius = fminf(params->corner_rounding, 1.0f) *
                                  fminf(out_w2, out_h2);
+            const float feather = PL_CLAMP(params->edge_feather, 0.0f,
+                                           fminf(out_w2, out_h2));
             const struct pl_rect2df relpos = {
                 .x0 = -out_w2, .y0 = -out_h2,
                 .x1 =  out_w2, .y1 =  out_h2,
             };
 
+            // Signed distance to the rounded edge, negative inside, so the
+            // feather can fade in from the edge towards the center
             GLSL("float radius = "$";                           \n"
+                 "float feather = "$";                          \n"
                  "vec2 size2 = vec2("$", "$");                  \n"
                  "vec2 relpos = "$";                            \n"
                  "vec2 rd = abs(relpos) - size2 + vec2(radius); \n"
-                 "float rdist = length(max(rd, 0.0)) - radius;  \n"
-                 "mask *= smoothstep(2.0f, 0.0f, rdist);        \n",
-                 SH_FLOAT_DYN(radius),
+                 "float rdist = length(max(rd, 0.0))            \n"
+                 "            + min(max(rd.x, rd.y), 0.0)       \n"
+                 "            - radius;                         \n"
+                 "mask *= smoothstep(2.0f, -feather, rdist);    \n",
+                 SH_FLOAT_DYN(radius), SH_FLOAT_DYN(feather),
                  SH_FLOAT_DYN(out_w2), SH_FLOAT_DYN(out_h2),
                  sh_attr_vec2(sh, "relpos", &relpos));
         }
@@ -3244,12 +3260,14 @@ static bool pass_output_target(struct pass_state *pass)
             return false;
 
         if (pass->info.stage != PL_RENDER_STAGE_BLEND) {
+            acquire_overlays(pass, image, &pass->overlays_acquired.image);
             draw_overlays(pass, plane->texture, plane->components,
                           plane->component_mapping, image->overlays,
                           image->num_overlays, target->color, target->repr,
                           &tscale);
         }
 
+        acquire_overlays(pass, target, &pass->overlays_acquired.target);
         draw_overlays(pass, plane->texture, plane->components,
                       plane->component_mapping, target->overlays,
                       target->num_overlays, target->color, target->repr,
@@ -3339,6 +3357,26 @@ static bool validate_structs(pl_renderer rr,
 
 error:
     return false;
+}
+
+static void acquire_overlays(struct pass_state *pass, struct pl_frame *frame,
+                             bool *acquired)
+{
+    pl_renderer rr = pass->rr;
+    if (!frame->acquire_overlays || *acquired)
+        return;
+
+    *acquired = true;
+    if (!frame->acquire_overlays(rr->gpu, frame))
+        goto error;
+
+    require(frame->num_overlays >= 0);
+    for (int i = 0; i < frame->num_overlays; i++)
+        validate_overlay(frame->overlays[i]);
+    return;
+
+error:
+    frame->num_overlays = 0;
 }
 
 // returns index
@@ -3739,11 +3777,12 @@ static bool draw_empty_overlays(pl_renderer rr,
         return false;
 
     clear_target(&pass, NULL, NULL, params);
-    if (!ptarget->num_overlays)
+    struct pl_frame *target = &pass.target;
+    acquire_overlays(&pass, target, &pass.overlays_acquired.target);
+    if (!target->num_overlays)
         goto done;
 
     pass_begin_frame(&pass);
-    struct pl_frame *target = &pass.target;
     pl_tex ref = target->planes[pass.dst_ref].texture;
     for (int p = 0; p < target->num_planes; p++) {
         const struct pl_plane *plane = &target->planes[p];
@@ -3965,6 +4004,7 @@ static struct params_info render_params_info(const struct pl_render_params *para
     CLEAR(params.error_diffusion);
     CLEAR(params.force_dither);
     CLEAR(params.corner_rounding);
+    CLEAR(params.edge_feather);
     CLEAR(params.transparency);
 
     // Clear out other irrelevant fields
@@ -4036,6 +4076,7 @@ static struct pl_motion_estimate_frame interp_frame(const struct cached_frame *f
         .sig   = f->signature,
         .repr  = f->repr,
         .color = f->color,
+        .src_scale = f->src_scale,
     };
 
     // Ignore differences in HDR metadata, as for frame mixing
@@ -4333,6 +4374,8 @@ retry:
                 PL_SWAP(shift.mat.m[1][0], shift.mat.m[1][1]);
             }
 
+            acquire_overlays(&inter_pass, &inter_pass.image,
+                             &inter_pass.overlays_acquired.image);
             draw_overlays(&inter_pass, f->tex, inter_pass.img.comps, NULL,
                           inter_pass.image.overlays,
                           inter_pass.image.num_overlays,
@@ -4347,7 +4390,7 @@ retry:
 
             f->params_hash = par_info.hash;
             f->crop = img->crop;
-            f->src_scale = PL_MAX(src_w / out_w, src_h / out_h);
+            f->src_scale = fminf(out_w / src_w, out_h / src_h);
             f->color = inter_pass.img.color;
             f->repr = inter_pass.img.repr;
             f->comps = inter_pass.img.comps;
@@ -4415,12 +4458,6 @@ inter_pass_error:
         // Attribute the passes dispatched by motion estimation to their own
         // stage
         pl_dispatch_callback(rr->dp, &motion_pass, info_callback);
-
-        // The frames were scaled to the output resolution already, which adds
-        // no detail for the motion estimation to find.
-        struct pl_frame_interp_params interp_params = *params->frame_interp_params;
-        float src_scale = PL_MAX(frames[0].src_scale, frames[1].src_scale);
-        interp_params.motion.scale *= PL_MIN(src_scale, 1.0f);
         bool ok = pl_shader_frame_interp(sh, pl_frame_interp_input(
             .gpu       = rr->gpu,
             .dispatch  = rr->dp,
@@ -4429,7 +4466,7 @@ inter_pass_error:
             .t         = interp_t,
             .out_color = mix_csp,
             .state     = &rr->motion_state,
-        ), &interp_params);
+        ), params->frame_interp_params);
         pl_dispatch_callback(rr->dp, &pass, info_callback);
 
         if (!ok) {

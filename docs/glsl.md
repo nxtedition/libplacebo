@@ -409,7 +409,7 @@ ${vecType: comp_mask} tmp = color.${swizzle: comp_mask};
 Lines beginning with `@` are not included in the GLSL as-is, but instead parsed
 as macro directives, to control the code flow inside the macro expansion:
 
-#### @if / @else
+#### @if / @else if / @else
 
 Standard-purpose conditional. Example:
 
@@ -417,8 +417,10 @@ Standard-purpose conditional. Example:
 float alpha = ...;
 @if (repr.alpha == PL_ALPHA_INDEPENDENT)
     color.a *= alpha;
-@else
+@else if (repr.alpha == PL_ALPHA_PREMULTIPLIED)
     color.rgba *= alpha;
+@else
+    color.a = 1.0;
 ```
 
 The condition is evaluated outside the macro (in the enclosing scope) and
@@ -474,6 +476,16 @@ may be used to evaluate expressions inside the template loop:
 
 In this case, the `@if` conditional may only reference local (loop) variables.
 
+Similarly, the loop bound may be written as `@(expr)`, or `@var` for a plain
+variable, to evaluate it inside the template, e.g. to nest loops:
+
+```glsl
+@for (i < 4) {
+    @for (j < @i)
+        sum[@i] += weight[@i] * weight[@j];
+@}
+```
+
 #### @switch / @case
 
 This corresponds fairly straightforwardly to a normal switch/case from C:
@@ -499,3 +511,6 @@ This corresponds fairly straightforwardly to a normal switch/case from C:
 ```
 
 The switch body is always evaluated as an `unsigned int`.
+
+Like `@if @(cond)`, the special syntax `@switch @(expr)` evaluates the
+expression inside the template, so it can reference local (loop) variables.
