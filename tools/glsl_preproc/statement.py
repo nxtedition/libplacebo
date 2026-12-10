@@ -170,6 +170,16 @@ class IfCond(BlockStart):
     def render(self):
         return self.add_brace(f'if ({self.cond})')
 
+# Represents an @else if
+class ElseIf(IfCond):
+    def __init__(self, cond, closing, **kwargs):
+        super().__init__(cond, **kwargs)
+        self.closing = closing
+
+    def render(self):
+        text = '} else ' if self.closing else 'else '
+        return text + super().render()
+
 # Represents an @else
 class Else(BlockStart):
     def __init__(self, closing, **kwargs):
@@ -185,7 +195,11 @@ class ForLoop(BlockStart):
     def __init__(self, var, op, bound, **kwargs):
         super().__init__(**kwargs)
         self.comps = op == ':'
-        self.bound = self.add_var('uint8_t' if self.comps else 'int', expr=bound)
+        inner = re.fullmatch(r'@\s*(?:\((?P<expr>.+)\)|(?P<var>\w+))\s*', bound)
+        if inner:
+            self.bound = inner['expr'] or inner['var']
+        else:
+            self.bound = self.add_var('uint8_t' if self.comps else 'int', expr=bound)
         self.var   = var
         self.op    = op
 
@@ -203,9 +217,9 @@ class ForLoop(BlockStart):
 
 # Represents a @switch block
 class Switch(Statement):
-    def __init__(self, expr, **kwargs):
+    def __init__(self, expr, inner=False, **kwargs):
         super().__init__(**kwargs)
-        self.expr = self.add_var('unsigned', expr=expr)
+        self.expr = expr if inner else self.add_var('unsigned', expr=expr)
 
     def render(self):
         return f'switch ({self.expr}) {{'
@@ -242,6 +256,14 @@ PATTERN_IF  = re.compile(flags=re.VERBOSE, pattern=r'''
 (?P<multiline>{)?\s*            # optional trailing {
 $''')
 
+PATTERN_ELSEIF = re.compile(flags=re.VERBOSE, pattern=r'''
+@\s*(?P<closing>})?\s*          # optional leading }
+else\s+if\s*                    # 'else if'
+(?P<inner>@)?                   # optional leading @
+\((?P<cond>.+)\)\s*             # (condition)
+(?P<multiline>{)?\s*            # optional trailing {
+$''')
+
 PATTERN_ELSE = re.compile(flags=re.VERBOSE, pattern=r'''
 @\s*(?P<closing>})?\s*          # optional leading }
 else\s*                         # 'else'
@@ -258,6 +280,7 @@ $''')
 
 PATTERN_SWITCH = re.compile(flags=re.VERBOSE, pattern=r'''
 @\s*switch\s*                   # '@switch'
+(?P<inner>@)?                   # optional leading @
 \((?P<expr>.+)\)\s*{            # switch expression
 $''')
 
@@ -272,9 +295,10 @@ PATTERN_BRACE   = r'@\s*}\s*$'
 
 PARSERS = {
     PATTERN_IF:         lambda r, **kw: IfCond(r['cond'], inner=r['inner'], multiline=r['multiline'], **kw),
+    PATTERN_ELSEIF:     lambda r, **kw: ElseIf(r['cond'], closing=r['closing'], inner=r['inner'], multiline=r['multiline'], **kw),
     PATTERN_ELSE:       lambda r, **kw: Else(closing=r['closing'], multiline=r['multiline'], **kw),
     PATTERN_FOR:        lambda r, **kw: ForLoop(r['var'], r['op'], r['bound'], multiline=r['multiline'], **kw),
-    PATTERN_SWITCH:     lambda r, **kw: Switch(r['expr'], **kw),
+    PATTERN_SWITCH:     lambda r, **kw: Switch(r['expr'], inner=r['inner'], **kw),
     PATTERN_CASE:       lambda r, **kw: Case(r['label'], **kw),
     PATTERN_BREAK:      lambda _, **kw: Break(**kw),
     PATTERN_DEFAULT:    lambda _, **kw: Default(**kw),

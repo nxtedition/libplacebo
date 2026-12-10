@@ -289,6 +289,12 @@ struct pl_render_params {
     // of 1.0 rounds the corners as much as possible.
     float corner_rounding;
 
+    // If set to a value above 0.0, the image's edges fade out smoothly instead
+    // of ending sharply, as if a feathered alpha mask had been applied. The
+    // value is the width (in pixels) of the fade inside the edge, up to half
+    // the shorter side.
+    float edge_feather;
+
     // Transparency of the image itself, multiplied on top of any alpha
     // channel it already has. 0.0 for opaque (the default), 1.0 for fully
     // transparent. Like `corner_rounding`, this only affects the image, not
@@ -662,6 +668,19 @@ struct pl_frame {
     // these overlays may require flushing the renderer cache.
     const struct pl_overlay *overlays;
     int num_overlays;
+
+    // If set, will be called right before the overlays of this frame are
+    // drawn, which is after everything else of the frame was dispatched. This
+    // function *may* update `overlays` and `num_overlays`, under the rules of
+    // `acquire`, and it *may* block, for example on a thread that still
+    // prepares the overlays. A user who is going to block *should* call
+    // `pl_gpu_flush` first, so that the GPU works on the frame in the
+    // meantime. If this returns false, no overlays are drawn.
+    //
+    // Note: Like `acquire`, this might be called multiple times on the same
+    // frame. It is not called for a frame that comes from the frame cache,
+    // which already has its overlays.
+    bool (*acquire_overlays)(pl_gpu gpu, struct pl_frame *frame);
 
     // Note on subsampling and plane correspondence: All planes belonging to
     // the same frame will only be stretched by an integer multiple (or inverse

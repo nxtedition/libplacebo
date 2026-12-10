@@ -2938,6 +2938,183 @@ static void pl_dovi_tests(pl_gpu gpu)
 
 #endif // PL_HAVE_DOVI
 
+enum { MOTION_DX = 4, MOTION_DY = -2 };
+
+// Content moving by (MOTION_DX, MOTION_DY) from t=0 to t=1
+static float motion_pattern(float t, int x, int y)
+{
+    static const struct { float lambda, angle, amp; } waves[] = {
+        {160,  75, 0.08 }, {97,  20, 0.06 }, {61, 115, 0.05 }, {37, 160, 0.04 },
+        { 23,  50, 0.035}, {13,  95, 0.025}, {8.5, 140, 0.02 },
+    };
+
+    const float px = x - t * MOTION_DX, py = y - t * MOTION_DY;
+    float v = 0.5f;
+    for (int i = 0; i < PL_ARRAY_SIZE(waves); i++) {
+        const float k = 2 * M_PI / waves[i].lambda;
+        const float a = waves[i].angle * M_PI / 180;
+        v += waves[i].amp * sinf(k * (cosf(a) * px + sinf(a) * py) + i);
+    }
+    return v;
+}
+
+static void pl_motion_tests(pl_gpu gpu)
+{
+    pl_fmt fmt = pl_find_fmt(gpu, PL_FMT_FLOAT, 1, 16, 32, PL_FMT_CAP_LINEAR |
+                             PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE);
+    pl_fmt flow_fmt = pl_find_fmt(gpu, PL_FMT_FLOAT, 4, 16, 32,
+                                  PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE);
+    if (!gpu->glsl.compute || !fmt || !flow_fmt)
+        return;
+    printf("pl_motion_tests:\n");
+
+    enum { W = 128, H = 128, DX = MOTION_DX, DY = MOTION_DY };
+    static float data[H][W], flow[H][W][4];
+    struct pl_motion_estimate_frame frame[2];
+    for (int i = 0; i < 2; i++) {
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++)
+                data[y][x] = motion_pattern(i * 1.0f, x, y);
+        }
+
+        frame[i] = (struct pl_motion_estimate_frame) {
+            .tex = pl_tex_create(gpu, pl_tex_params(
+                .w              = W,
+                .h              = H,
+                .format         = fmt,
+                .sampleable     = true,
+                .initial_data   = data,
+            )),
+            .sig    = i + 1,
+            .repr   = pl_color_repr_rgb,
+            .color  = pl_color_space_srgb,
+        };
+        REQUIRE(frame[i].tex);
+    }
+
+    pl_tex fbo = pl_tex_create(gpu, pl_tex_params(
+        .w              = W,
+        .h              = H,
+        .format         = fmt,
+        .renderable     = true,
+        .host_readable  = true,
+    ));
+
+    pl_tex flow_fbo = pl_tex_create(gpu, pl_tex_params(
+        .w              = W,
+        .h              = H,
+        .format         = flow_fmt,
+        .renderable     = true,
+        .host_readable  = true,
+    ));
+
+    pl_dispatch dp = pl_dispatch_create(gpu->log, gpu);
+    pl_shader_obj state = NULL;
+    REQUIRE(fbo && flow_fbo && dp);
+
+    for (float scale = 1.0f; scale >= 0.5f; scale /= 2) {
+        printf("- test pl_motion_estimate (scale %.1f)\n", scale);
+        REQUIRE(pl_motion_estimate(pl_motion_estimate_input(
+            .gpu        = gpu,
+            .dispatch   = dp,
+            .a          = frame[0],
+            .b          = frame[1],
+            .direction  = PL_MOTION_BOTH,
+            .features   = PL_MOTION_GLOBAL,
+            .state      = &state,
+        ), pl_motion_estimate_params( .scale = scale )));
+
+        float fs_x, fs_y;
+        REQUIRE(pl_motion_scale(state, W, H, &fs_x, &fs_y));
+
+        float gx, gy;
+        REQUIRE(pl_motion_get_global(state, &gx, &gy, NULL));
+        REQUIRE_FEQ(fs_x * gx - DX, 0.0, 0.1);
+        REQUIRE_FEQ(fs_y * gy - DY, 0.0, 0.1);
+
+        for (int i = 0; i < 2; i++) {
+            enum pl_motion_direction dir = i ? PL_MOTION_BACKWARD : PL_MOTION_FORWARD;
+            const int dx = i ? -DX : DX, dy = i ? -DY : DY;
+
+            pl_tex flow_tex = pl_motion_get_flow(state, dir);
+            REQUIRE(flow_tex);
+            const int fw = flow_tex->params.w, fh = flow_tex->params.h;
+
+            pl_shader sh = pl_dispatch_begin(dp);
+            pl_shader_sample_direct(sh, pl_sample_src( .tex = flow_tex ));
+            REQUIRE(pl_dispatch_finish(dp, pl_dispatch_params(
+                .shader = &sh,
+                .target = flow_fbo,
+                .rect   = { 0, 0, fw, fh },
+            )));
+            REQUIRE(pl_tex_download(gpu, pl_tex_transfer_params(
+                .tex = flow_fbo,
+                .ptr = flow,
+            )));
+
+            for (int y = 0; y < fh; y++) {
+                for (int x = 0; x < fw; x++) {
+                    REQUIRE_FEQ(flow[y][x][0] * fs_x - dx, 0.0, 0.1 * fs_x);
+                    REQUIRE_FEQ(flow[y][x][1] * fs_y - dy, 0.0, 0.1 * fs_y);
+                }
+            }
+        }
+    }
+
+    for (enum pl_frame_interp_algo algo = 0; algo < PL_FRAME_INTERP_ALGO_COUNT; algo++) {
+        printf("- test pl_shader_frame_interp algo %d\n", (int) algo);
+        pl_shader sh = pl_dispatch_begin(dp);
+        REQUIRE(pl_shader_frame_interp(sh, pl_frame_interp_input(
+            .gpu        = gpu,
+            .dispatch   = dp,
+            .state      = &state,
+            .a          = frame[0],
+            .b          = frame[1],
+            .t          = 0.5f,
+            .out_color  = pl_color_space_srgb,
+        ), pl_frame_interp_params( .algo = algo )));
+        REQUIRE(pl_dispatch_finish(dp, pl_dispatch_params(
+            .shader = &sh,
+            .target = fbo,
+        )));
+        REQUIRE(pl_tex_download(gpu, pl_tex_transfer_params(
+            .tex = fbo,
+            .ptr = data,
+        )));
+
+        switch (algo) {
+        case PL_FRAME_INTERP_GATHER:
+            // The vectors near the edges come from content that leaves the
+            // frame, so they are not exact
+            for (int y = 2 * abs(DX); y < H - 2 * abs(DX); y++) {
+                for (int x = 2 * abs(DX); x < W - 2 * abs(DX); x++)
+                    REQUIRE_FEQ(data[y][x], motion_pattern(0.5f, x, y), 1e-3);
+            }
+            break;
+        case PL_FRAME_INTERP_GLOBAL_MOTION:
+            // Near the edges, one of the two source samples falls offscreen
+            for (int y = abs(DY) / 2; y < H - abs(DY) / 2; y++) {
+                for (int x = abs(DX) / 2; x < W - abs(DX) / 2; x++)
+                    REQUIRE_FEQ(data[y][x], motion_pattern(0.5f, x, y), 1e-4);
+            }
+            break;
+        case PL_FRAME_INTERP_VISUALIZE:
+        case PL_FRAME_INTERP_QUALITY:
+        case PL_FRAME_INTERP_OCCLUSION:
+            break;
+        case PL_FRAME_INTERP_ALGO_COUNT:
+            pl_unreachable();
+        }
+    }
+
+    pl_shader_obj_destroy(&state);
+    pl_dispatch_destroy(&dp);
+    pl_tex_destroy(gpu, &frame[0].tex);
+    pl_tex_destroy(gpu, &frame[1].tex);
+    pl_tex_destroy(gpu, &fbo);
+    pl_tex_destroy(gpu, &flow_fbo);
+}
+
 void gpu_shader_tests(pl_gpu gpu)
 {
     pl_buffer_tests(gpu);
@@ -2948,6 +3125,7 @@ void gpu_shader_tests(pl_gpu gpu)
     pl_dovi_tests(gpu);
 #endif
     pl_scaler_tests(gpu);
+    pl_motion_tests(gpu);
     pl_render_tests(gpu);
     pl_render_offset_tests(gpu);
     pl_render_bits_tests(gpu);
