@@ -56,8 +56,13 @@ static void set_callback(void *priv, pl_cache_obj obj)
 static pl_cache_obj get_callback(void *priv, uint64_t key)
 {
     pl_icc_object icc = priv;
+    const struct icc_priv *p = PL_PRIV(icc);
+    // Only the original 16-bit decode and encode LUTs use unmodified signatures.
+    const uint64_t sig = key ^ CACHE_KEY_SH_LUT;
+    const bool unorm = sig == p->lut_sig || sig == ~p->lut_sig;
+    const size_t texel_size = unorm ? sizeof(uint16_t[4]) : sizeof(float[4]);
     int s_r = icc->params.size_r, s_g = icc->params.size_g, s_b = icc->params.size_b;
-    size_t data_size = s_r * s_g * s_b * sizeof(uint16_t[4]);
+    size_t data_size = s_r * s_g * s_b * texel_size;
     void *data = pl_alloc(NULL, data_size);
     bool ok = icc->params.cache_load(icc->params.cache_priv, key, data, data_size);
     if (!ok) {
