@@ -67,13 +67,18 @@ struct pl_motion_estimate_params {
     int search_radius_coarse;
     int search_radius_fine;
 
-    // If nonzero, vectors whose visibility is below this threshold are blended
-    // with those of more visible content around them. Valid range is [0,1].
+    // If nonzero, vectors whose quality is below this threshold are blended
+    // with those of higher quality around them. Valid range is [0,1].
     float inpaint_threshold;
 
     // If set below 1.0, estimate motion at a reduced scale. Useful as a
     // speed vs quality trade-off. Must be in the range [0.5, 1.0].
     float scale;
+
+    // Radius over which the flow quality is averaged, as a fraction of the
+    // frame height. Radii below a quarter of a coarse block disable smoothing.
+    // A setting of 1.0 collapses to a single global quality score.
+    float quality_radius;
 };
 
 #define PL_MOTION_ESTIMATE_DEFAULTS                                            \
@@ -83,7 +88,8 @@ struct pl_motion_estimate_params {
     .search_radius_coarse   = 4,                                               \
     .search_radius_fine     = 1,                                               \
     .inpaint_threshold      = 0.35,                                            \
-    .scale                  = 1.0,
+    .scale                  = 1.0,                                             \
+    .quality_radius         = 6.25e-2,
 
 #define pl_motion_estimate_params(...)                                         \
     (&(struct pl_motion_estimate_params) {                                     \
@@ -160,8 +166,9 @@ PL_API void pl_motion_reset(pl_shader_obj state);
 //   .z   The quality of the vector, from 1.0 for high quality to 0.0 for low
 //        quality vectors. Occluded vectors also have a lowered quality.
 //
-//   .w   How likely the source content of the vector is to be visible in the
-//        target frame, from 1.0 for visible to 0.0 for occluded content.
+//   .w   How much of the vector was found at its own position, rather than
+//        filled in from the coarser levels around it, from 1.0 for found to
+//        0.0 for filled in vectors.
 //
 // Warning: The scale of the flow field may not match the scale of the input
 // frames, and should be multiplied by the factors from pl_motion_scale().
@@ -225,11 +232,10 @@ enum pl_frame_interp_algo {
     // --- Debugging aids to visualize the flow field and metadata
 
     // Visualize the flow field using the Middlebury color wheel, with the
-    // flow quality as saturation.
+    // magnitude of the motion as saturation.
     PL_FRAME_INTERP_VISUALIZE,
 
-    // Visualize the flow quality of the forward and backward fields, in
-    // magenta and cyan respectively.
+    // Visualize the (local) flow quality of the frame pair.
     PL_FRAME_INTERP_QUALITY,
 
     // Visualize the occlusion maps of the forward and backward fields, in

@@ -56,8 +56,13 @@ static void set_callback(void *priv, pl_cache_obj obj)
 static pl_cache_obj get_callback(void *priv, uint64_t key)
 {
     pl_icc_object icc = priv;
+    const struct icc_priv *p = PL_PRIV(icc);
+    // Only the original 16-bit decode and encode LUTs use unmodified signatures.
+    const uint64_t sig = key ^ CACHE_KEY_SH_LUT;
+    const bool unorm = sig == p->lut_sig || sig == ~p->lut_sig;
+    const size_t texel_size = unorm ? sizeof(uint16_t[4]) : sizeof(float[4]);
     int s_r = icc->params.size_r, s_g = icc->params.size_g, s_b = icc->params.size_b;
-    size_t data_size = s_r * s_g * s_b * sizeof(uint16_t[4]);
+    size_t data_size = s_r * s_g * s_b * texel_size;
     void *data = pl_alloc(NULL, data_size);
     bool ok = icc->params.cache_load(icc->params.cache_priv, key, data, data_size);
     if (!ok) {
@@ -683,14 +688,48 @@ static void fill_lut(void *datap, const struct sh_lut_params *params, bool decod
     pl_free(tmp);
 }
 
+static void fill_lut_float(void *datap, const struct sh_lut_params *params,
+                           bool decode)
+{
+    const size_t size = params->width * params->height * params->depth * 4;
+    uint16_t *tmp = pl_calloc(NULL, size, sizeof(tmp[0]));
+    fill_lut(tmp, params, decode);
+
+    float *data = datap;
+    for (size_t i = 0; i < size; i++)
+        data[i] = tmp[i] / 65535.0f;
+    pl_free(tmp);
+}
+
 static void fill_decode(void *datap, const struct sh_lut_params *params)
 {
-    fill_lut(datap, params, true);
+    if (params->fmt->type == PL_FMT_FLOAT)
+        fill_lut_float(datap, params, true);
+    else
+        fill_lut(datap, params, true);
 }
 
 static void fill_encode(void *datap, const struct sh_lut_params *params)
 {
-    fill_lut(datap, params, false);
+    if (params->fmt->type == PL_FMT_FLOAT)
+        fill_lut_float(datap, params, false);
+    else
+        fill_lut(datap, params, false);
+}
+
+static pl_fmt find_lut_fmt(pl_gpu gpu)
+{
+    pl_fmt fmt = pl_find_fmt(gpu, PL_FMT_UNORM, 4, 16, 16, PL_FMT_CAP_LINEAR);
+    if (!fmt)
+        fmt = pl_find_fmt(gpu, PL_FMT_FLOAT, 4, 16, 32, PL_FMT_CAP_LINEAR);
+    return fmt;
+}
+
+static uint64_t lut_signature(uint64_t sig, pl_fmt fmt)
+{
+    if (fmt->type == PL_FMT_FLOAT)
+        pl_hash_merge(&sig, PL_FMT_FLOAT);
+    return sig;
 }
 
 static pl_cache get_cache(pl_icc_object icc, pl_shader sh)
@@ -706,7 +745,7 @@ void pl_icc_decode(pl_shader sh, pl_icc_object icc, pl_shader_obj *lut_obj,
     if (!sh_require(sh, PL_SHADER_SIG_COLOR, 0, 0))
         return;
 
-    pl_fmt fmt = pl_find_fmt(SH_GPU(sh), PL_FMT_UNORM, 4, 16, 16, PL_FMT_CAP_LINEAR);
+    pl_fmt fmt = find_lut_fmt(SH_GPU(sh));
     if (!fmt) {
         SH_FAIL(sh, "Failed finding ICC 3DLUT texture format!");
         return;
@@ -721,7 +760,7 @@ void pl_icc_decode(pl_shader sh, pl_icc_object icc, pl_shader_obj *lut_obj,
         .height     = icc->params.size_g,
         .depth      = icc->params.size_b,
         .comps      = 4,
-        .signature  = p->lut_sig,
+        .signature  = lut_signature(p->lut_sig, fmt),
         .fill       = fill_decode,
         .cache      = get_cache(icc, sh),
         .priv       = (void *) icc,
@@ -761,7 +800,7 @@ void pl_icc_encode(pl_shader sh, pl_icc_object icc, pl_shader_obj *lut_obj)
     if (!sh_require(sh, PL_SHADER_SIG_COLOR, 0, 0))
         return;
 
-    pl_fmt fmt = pl_find_fmt(SH_GPU(sh), PL_FMT_UNORM, 4, 16, 16, PL_FMT_CAP_LINEAR);
+    pl_fmt fmt = find_lut_fmt(SH_GPU(sh));
     if (!fmt) {
         SH_FAIL(sh, "Failed finding ICC 3DLUT texture format!");
         return;
@@ -776,7 +815,7 @@ void pl_icc_encode(pl_shader sh, pl_icc_object icc, pl_shader_obj *lut_obj)
         .height     = icc->params.size_g,
         .depth      = icc->params.size_b,
         .comps      = 4,
-        .signature  = ~p->lut_sig, // avoid confusion with decoding LUTs
+        .signature  = lut_signature(~p->lut_sig, fmt), // avoid confusion with decoding LUTs
         .fill       = fill_encode,
         .cache      = get_cache(icc, sh),
         .priv       = (void *) icc,
