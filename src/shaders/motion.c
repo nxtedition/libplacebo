@@ -2229,8 +2229,10 @@ static float quality_sigma(const struct sh_motion_obj *obj)
 static int quality_scale(const struct sh_motion_obj *obj)
 {
     const float sigma = quality_sigma(obj);
-    if (!sigma)
-        return 1; // not blurred
+    // The nearest taps are half a block away. For narrower kernels their
+    // weights can vanish, so keep the original map at full resolution.
+    if (sigma < 0.25f)
+        return 1;
     const int scale = sigma / (2 * MOTION_QUALITY_TEXELS_PER_SIGMA);
     return 2 * PL_MAX(1, scale);
 }
@@ -2243,7 +2245,7 @@ static bool motion_quality_blur(pl_dispatch dispatch, struct sh_motion_obj *obj,
     const int out_h = s->output->params.h;
 
     const float sigma   = quality_sigma(obj);
-    const float falloff = sigma > 0.0f ? -0.5f / (sigma * sigma) : 0.0f;
+    const float falloff = -0.5f / (sigma * sigma);
     const int scale     = quality_scale(obj);
     const int pairs     = ceilf((3.0f * sigma + 0.5f) / 2.0f);
 
@@ -2759,10 +2761,9 @@ static bool motion_setup(pl_gpu gpu, struct sh_motion_obj *obj, int w, int h,
         );
         ADD_STAGE(obj, &flow, motion_global_solve_pass, .is_refit = true);
 
-        // Quality blur pass, only if needed (radius == 0.0 implies no blur)
-        if (quality && params->quality_radius > 0.0f) {
+        const int scale = quality ? quality_scale(obj) : 1;
+        if (scale > 1) {
             // The blurred map is smooth, so it can be stored at a lower resolution
-            const int scale = quality_scale(obj);
             const int out_w = PL_DIV_UP(flow_w, scale);
             const int out_h = PL_DIV_UP(flow_h, scale);
             pl_tex tmp = field_create(gpu, obj, out_w, flow_h, PL_FMT_FLOAT, 2, 16);

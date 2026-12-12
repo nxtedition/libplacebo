@@ -76,8 +76,8 @@ struct pl_motion_estimate_params {
     float scale;
 
     // Radius over which the flow quality is averaged, as a fraction of the
-    // frame height. A setting of 0.0 is equivalent to no smoothing, while
-    // a setting of 1.0 collapses to a single global quality score.
+    // frame height. Radii below a quarter of a coarse block disable smoothing.
+    // A setting of 1.0 collapses to a single global quality score.
     float quality_radius;
 };
 
