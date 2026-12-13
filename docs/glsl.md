@@ -409,7 +409,7 @@ For accessing textures of any sampler type, the special types `texSize` and
 in texels per unit of its sampling coordinates, the second fetches a texel:
 
 ```glsl
-vec2 size  = ${texSize: tex};
+ivec2 size = ${texSize: tex};
 vec4 texel = ${texFetch: tex}(ivec2(gl_FragCoord.xy));
 ```
 

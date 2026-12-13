@@ -27,8 +27,13 @@ void pl_shader_deinterlace(pl_shader sh, const struct pl_deinterlace_source *src
 {
     params = PL_DEF(params, &pl_deinterlace_default_params);
 
-    const struct pl_tex_params *texparams = &src->cur.top->params;
-    if (!sh_require(sh, PL_SHADER_SIG_NONE, texparams->w, texparams->h))
+    pl_tex top = src->cur.top;
+    if (top->sampler_type == PL_SAMPLER_RECT) {
+        SH_FAIL(sh, "pl_shader_deinterlace: rect textures not supported");
+        return;
+    }
+
+    if (!sh_require(sh, PL_SHADER_SIG_NONE, top->params.w, top->params.h))
         return;
 
     sh_describe(sh, "deinterlacing");
@@ -37,7 +42,7 @@ void pl_shader_deinterlace(pl_shader sh, const struct pl_deinterlace_source *src
          "{                             \n");
 
     uint8_t comp_mask = PL_DEF(src->component_mask, 0xFu);
-    comp_mask &= (1u << texparams->format->num_components) - 1u;
+    comp_mask &= (1u << top->params.format->num_components) - 1u;
     if (!comp_mask) {
         SH_FAIL(sh, "pl_shader_deinterlace: empty component mask?");
         return;
@@ -48,8 +53,8 @@ void pl_shader_deinterlace(pl_shader sh, const struct pl_deinterlace_source *src
     GLSL("#define T %s \n", sh_float_type(comp_mask));
 
     ident_t pos, pt;
-    ident_t cur = sh_bind(sh, src->cur.top, PL_TEX_ADDRESS_MIRROR,
-                          PL_TEX_SAMPLE_NEAREST, "cur", NULL, &pos, &pt);
+    ident_t cur = sh_bind(sh, top, PL_TEX_ADDRESS_MIRROR, PL_TEX_SAMPLE_NEAREST,
+                          "cur", NULL, &pos, &pt);
     if (!cur)
         return;
 
@@ -73,14 +78,13 @@ void pl_shader_deinterlace(pl_shader sh, const struct pl_deinterlace_source *src
     }
 
     // Don't modify the primary field
-    GLSL("int yh = textureSize("$", 0).y;   \n"
+    GLSL("int yh = "$".y;                 \n"
          "int yo = int("$".y * float(yh));  \n"
          "if (yo %% 2 == %d) {              \n"
          "    res = GET("$", 0, 0);         \n"
          "} else {                          \n",
-         cur, pos,
-         src->field == PL_FIELD_TOP ? 0 : 1,
-         cur);
+         sh_tex_size(sh, cur), pos,
+         src->field == PL_FIELD_TOP ? 0 : 1, cur);
 
     const enum pl_field first_field = PL_DEF(src->first_field, PL_FIELD_TOP);
 
@@ -108,8 +112,8 @@ void pl_shader_deinterlace(pl_shader sh, const struct pl_deinterlace_source *src
     }
 
     if (!intra_only && src->prev.top && src->prev.top != src->cur.top) {
-        pl_assert(src->prev.top->params.w == texparams->w);
-        pl_assert(src->prev.top->params.h == texparams->h);
+        pl_assert(src->prev.top->params.w == top->params.w);
+        pl_assert(src->prev.top->params.h == top->params.h);
         prev = sh_bind(sh, src->prev.top, PL_TEX_ADDRESS_MIRROR,
                         PL_TEX_SAMPLE_NEAREST, "prev", NULL, NULL, NULL);
         if (!prev)
@@ -117,8 +121,8 @@ void pl_shader_deinterlace(pl_shader sh, const struct pl_deinterlace_source *src
     }
 
     if (!intra_only && src->next.top && src->next.top != src->cur.top) {
-        pl_assert(src->next.top->params.w == texparams->w);
-        pl_assert(src->next.top->params.h == texparams->h);
+        pl_assert(src->next.top->params.w == top->params.w);
+        pl_assert(src->next.top->params.h == top->params.h);
         if (src->next.top == src->prev.top) {
             next = prev; // don't bind the same texture twice
         } else {

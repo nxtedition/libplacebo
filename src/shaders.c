@@ -579,15 +579,23 @@ ident_t sh_bind(pl_shader sh, pl_tex tex,
     return itex;
 }
 
-// Returns the sampler type of the texture `tex`, which is either bound to `sh`
-// or the sampler that `sh` takes as its input.
-static enum pl_sampler_type tex_sampler_type(pl_shader sh, ident_t tex)
+// Returns the texture bound to `sh` as `tex`, or NULL if there is none.
+static pl_tex bound_tex(pl_shader sh, ident_t tex)
 {
     for (int i = 0; i < sh->descs.num; i++) {
         const struct pl_shader_desc *sd = &sh->descs.elem[i];
         if (sh_ident_unpack(sd->desc.name) == tex)
-            return ((pl_tex) sd->binding.object)->sampler_type;
+            return sd->binding.object;
     }
+
+    return NULL;
+}
+
+// Returns the sampler type of the texture, or the input if NULL
+static enum pl_sampler_type tex_sampler_type(pl_shader sh, pl_tex tex)
+{
+    if (tex)
+        return tex->sampler_type;
 
     pl_assert(sh->input == PL_SHADER_SIG_SAMPLER);
     return sh->sampler_type;
@@ -596,10 +604,16 @@ static enum pl_sampler_type tex_sampler_type(pl_shader sh, ident_t tex)
 ident_t sh_tex_size(pl_shader sh, ident_t tex)
 {
     ident_t size = sh_fresh(sh, "tex_size");
-    if (tex_sampler_type(sh, tex) == PL_SAMPLER_RECT) {
-        GLSLH("#define "$" vec2(1.0) \n", size);
+    pl_tex bound = bound_tex(sh, tex);
+    if (tex_sampler_type(sh, bound) == PL_SAMPLER_RECT) {
+        GLSLH("#define "$" ivec2(1) \n", size);
+    } else if (bound) {
+        // textureSize() costs a sampler access on most GPUs
+        GLSLH("#define "$" ivec2("$", "$") \n", size,
+              sh_var_int(sh, "tex_w", bound->params.w, true),
+              sh_var_int(sh, "tex_h", bound->params.h, true));
     } else {
-        GLSLH("#define "$" vec2(textureSize("$", 0)) \n", size, tex);
+        GLSLH("#define "$" textureSize("$", 0) \n", size, tex);
     }
     return size;
 }
@@ -607,7 +621,7 @@ ident_t sh_tex_size(pl_shader sh, ident_t tex)
 ident_t sh_tex_fetch(pl_shader sh, ident_t tex)
 {
     ident_t fetch = sh_fresh(sh, "tex_fetch");
-    if (tex_sampler_type(sh, tex) == PL_SAMPLER_RECT) {
+    if (tex_sampler_type(sh, bound_tex(sh, tex)) == PL_SAMPLER_RECT) {
         GLSLH("#define "$"(pos) texelFetch("$", pos) \n", fetch, tex);
     } else {
         GLSLH("#define "$"(pos) texelFetch("$", pos, 0) \n", fetch, tex);
@@ -1105,7 +1119,7 @@ ident_t sh_median(pl_shader sh, const int n, uint8_t comps)
 }
 
 ident_t sh_tex_load_block(pl_shader sh, int bw, int bh, uint8_t comps,
-                          ident_t tex, const struct pl_tex_params *tpars)
+                          ident_t tex)
 {
     ident_t fn = sh_fresh(sh, "tex_load_block");
 
@@ -1113,7 +1127,7 @@ ident_t sh_tex_load_block(pl_shader sh, int bw, int bh, uint8_t comps,
     void $fn(ivec2 pos, out ${vecType: comps} v[${const int: bw * bh}])         \
     {                                                                           \
         const ivec2 bs = ivec2(${const int: bw}, ${const int: bh});             \
-        ivec2 tex_size = ivec2(${int: tpars->w}, ${int: tpars->h});             \
+        ivec2 tex_size = ${texSize: tex};                                       \
         for (int i = 0; i < bs.x * bs.y; i++) {                                 \
             ivec2 p = pos + ivec2(i % bs.x, i / bs.x);                          \
             p = clamp(p, ivec2(0), tex_size - 1);                               \
@@ -1128,7 +1142,7 @@ ident_t sh_tex_quad(pl_shader sh, uint8_t comps, ident_t tex,
                     const struct pl_tex_params *tpars)
 {
     static const char * const types[] = { "vec4", "mat2x4", "mat3x4", "mat4" };
-    int comp[4], n = 0;
+    int comp[4] = {0}, n = 0;
     for (int c = 0; c < 4; c++) {
         if (comps & (1 << c))
             comp[n++] = c;
@@ -1145,7 +1159,7 @@ ident_t sh_tex_quad(pl_shader sh, uint8_t comps, ident_t tex,
 #pragma GLSLH                                                                   \
     $type $fn(ivec2 pos)                                                        \
     {                                                                           \
-        ivec2 tex_size = ivec2(${int: tpars->w}, ${int: tpars->h});             \
+        ivec2 tex_size = ${texSize: tex};                                       \
         @if (gather) {                                                          \
             vec2 coord = vec2(pos + 1) / vec2(tex_size);                        \
             @if (n == 1) {                                                      \
@@ -1270,7 +1284,7 @@ ident_t sh_bicubic(pl_shader sh, ident_t tex, ident_t pt, float B)
     const float k1 = ${const float: 1 - B / 3};     \
     const float k2 = ${const float: 2 * B - 3};     \
     const float k3 = ${const float: 2 - 1.5f * B};  \
-    vec2 size = ${texSize: tex};                    \
+    vec2 size = vec2(${texSize: tex});              \
     vec2 f  = fract(pos * size + vec2(0.5));        \
     vec2 f2 = f * f;                                \
     vec2 f3 = f2 * f;                               \

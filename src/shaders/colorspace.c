@@ -1892,7 +1892,7 @@ static void sample_feature_map(pl_shader sh, pl_tex feature_map)
                              NULL, &pos, &pt);
     GLSL("vec2 lpos  = "$";                                 \n"
          "vec2 lpt   = "$";                                 \n"
-         "vec2 lsize = vec2(textureSize("$", 0));           \n"
+         "vec2 lsize = vec2("$");                           \n"
          "vec2 frac  = fract(lpos * lsize + vec2(0.5));     \n"
          "vec2 frac2 = frac * frac;                         \n"
          "vec2 inv   = vec2(1.0) - frac;                    \n"
@@ -1912,7 +1912,7 @@ static void sample_feature_map(pl_shader sh, pl_tex feature_map)
          "float l11 = textureLod("$", p.zw, 0.0).r;         \n"
          "float l1 = mix(l11, l10, g.y);                    \n"
          "float luma = mix(l1, l0, g.x);                    \n",
-         pos, pt, lowres,
+         pos, pt, sh_tex_size(sh, lowres),
          lowres, lowres, lowres, lowres);
 }
 

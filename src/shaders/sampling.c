@@ -351,7 +351,7 @@ bool pl_shader_sample_hermite(pl_shader sh, const struct pl_sample_src *src)
     vec4 color;                                          \
     {                                                    \
     vec2 pos  = $pos;                                    \
-    vec2 size = ${texSize: tex};                         \
+    vec2 size = vec2(${texSize: tex});                   \
     vec2 frac = fract(pos * size + vec2(0.5));           \
     pos += $pt * (smoothstep(0.0, 1.0, frac) - frac);    \
     color = ${float:scale} * textureLod($tex, pos, 0.0); \
@@ -377,7 +377,7 @@ bool pl_shader_sample_gaussian(pl_shader sh, const struct pl_sample_src *src)
     vec4 color;                                     \
     {                                               \
     vec2 pos  = $pos;                               \
-    vec2 size = ${texSize: tex};                    \
+    vec2 size = vec2(${texSize: tex});              \
     vec2 off  = -fract(pos * size + vec2(0.5));     \
     vec2 off2 = -2.0 * off * off;                   \
     /* compute gaussian weights */                  \
@@ -418,7 +418,7 @@ bool pl_shader_sample_oversample(pl_shader sh, const struct pl_sample_src *src,
     vec4 color;                                          \
     {                                                    \
     vec2 pos = $pos;                                     \
-    vec2 size = ${texSize: tex};                         \
+    vec2 size = vec2(${texSize: tex});                   \
     /* Round the position to the nearest pixel */        \
     vec2 fcoord = fract(pos * size - vec2(0.5));         \
     float rx = ${dynamic float:rx};                      \
@@ -606,7 +606,7 @@ bool pl_shader_sample_polar(pl_shader sh, const struct pl_sample_src *src,
          "vec4 color = vec4(0.0);                       \n"
          "{                                             \n"
          "vec2 pos = "$", pt = "$";                     \n"
-         "vec2 size = "$";                              \n"
+         "vec2 size = vec2("$");                        \n"
          "vec2 fcoord = fract(pos * size - vec2(0.5));  \n"
          "vec2 base = pos - pt * fcoord;                \n"
          "vec2 center = base + pt * vec2(0.5);          \n"
@@ -1037,7 +1037,7 @@ bool pl_shader_sample_ortho2(pl_shader sh, const struct pl_sample_src *src,
     vec4 color = vec4(0.0, 0.0, 0.0, 1.0);                                      \
     {                                                                           \
     vec2 pos = $pos, pt = $pt;                                                  \
-    vec2 size = ${texSize: src_tex};                                            \
+    vec2 size = vec2(${texSize: src_tex});                                      \
     vec2 dir = vec2(${const float:dir[pass][0]}, ${const float: dir[pass][1]}); \
     pt *= dir;                                                                  \
     vec2 fcoord2 = fract(pos * size - vec2(0.5));                               \

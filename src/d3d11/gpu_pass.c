@@ -214,6 +214,7 @@ static bool alloc_hlsl_reg_bindings(pl_gpu gpu, pl_pass pass,
 
     // In a raster pass, one of the UAV slots is used by the runtime for the RTV
     int uav_offset = stage == GLSL_SHADER_COMPUTE ? 0 : 1;
+    int max_uavs = p->max_uavs - uav_offset;
 
     for (int i = 0; i < res_count; i++) {
         unsigned int binding = spvc_compiler_get_decoration(sc_comp,
@@ -222,8 +223,6 @@ static bool alloc_hlsl_reg_bindings(pl_gpu gpu, pl_pass pass,
             res_list[i].id, SpvDecorationDescriptorSet);
         if (descriptor_set != 0)
             continue;
-
-        pass_p->max_binding = PL_MAX(pass_p->max_binding, binding);
 
         spvc_hlsl_resource_binding hlslbind;
         spvc_hlsl_resource_binding_init(&hlslbind);
@@ -272,56 +271,48 @@ static bool alloc_hlsl_reg_bindings(pl_gpu gpu, pl_pass pass,
             break;
         }
 
-        // Use the SPIR-V binding directly as the HLSL register slot. This
-        // keeps slots in sync with SPIRV-Cross's default fallback when its
-        // resource-binding remap lookup silently misses, avoiding register
-        // collisions. Per-namespace arrays become sparse.
         if (has_cbv) {
-            hlslbind.cbv.register_binding = binding;
-            while (pass_s->cbvs.num <= binding)
-                PL_ARRAY_APPEND(pass, pass_s->cbvs, HLSL_BINDING_NOT_USED);
-            pass_s->cbvs.elem[binding] = binding;
-            if (binding >= D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT) {
+            hlslbind.cbv.register_binding = pass_s->cbvs.num;
+            PL_ARRAY_APPEND(pass, pass_s->cbvs, binding);
+            if (pass_s->cbvs.num > D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT) {
                 PL_ERR(gpu, "Too many constant buffers in shader");
                 goto error;
             }
         }
 
         if (has_sampler) {
-            hlslbind.sampler.register_binding = binding;
-            while (pass_s->samplers.num <= binding)
-                PL_ARRAY_APPEND(pass, pass_s->samplers, HLSL_BINDING_NOT_USED);
-            pass_s->samplers.elem[binding] = binding;
-            if (binding >= D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT) {
+            hlslbind.sampler.register_binding = pass_s->samplers.num;
+            PL_ARRAY_APPEND(pass, pass_s->samplers, binding);
+            if (pass_s->samplers.num > D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT) {
                 PL_ERR(gpu, "Too many samplers in shader");
                 goto error;
             }
         }
 
         if (has_srv) {
-            hlslbind.srv.register_binding = binding;
-            while (pass_s->srvs.num <= binding)
-                PL_ARRAY_APPEND(pass, pass_s->srvs, HLSL_BINDING_NOT_USED);
-            pass_s->srvs.elem[binding] = binding;
-            if (binding >= p->max_srvs) {
+            hlslbind.srv.register_binding = pass_s->srvs.num;
+            PL_ARRAY_APPEND(pass, pass_s->srvs, binding);
+            if (pass_s->srvs.num > p->max_srvs) {
                 PL_ERR(gpu, "Too many SRVs in shader");
                 goto error;
             }
         }
 
         if (has_uav) {
-            // UAVs are shared between VS and PS in a raster pass. The HLSL
-            // register is shifted by uav_offset since the runtime reserves
-            // slot 0 for the RTV, but the array index uses the bare binding
-            // because OMSetRenderTargetsAndUnorderedAccessViews is called
-            // with UAVStartSlot=uav_offset.
-            hlslbind.uav.register_binding = binding + uav_offset;
-            while (pass_p->uavs.num <= binding)
-                PL_ARRAY_APPEND(pass, pass_p->uavs, HLSL_BINDING_NOT_USED);
-            pass_p->uavs.elem[binding] = binding;
-            if (binding + uav_offset >= p->max_uavs) {
-                PL_ERR(gpu, "Too many UAVs in shader");
-                goto error;
+            // UAV registers are shared between the vertex and fragment shaders
+            // in a raster pass, so check if the UAV for this resource has
+            // already been allocated
+            int slot = 0;
+            while (slot < pass_p->uavs.num && pass_p->uavs.elem[slot] != binding)
+                slot++;
+
+            hlslbind.uav.register_binding = slot + uav_offset;
+            if (slot == pass_p->uavs.num) {
+                PL_ARRAY_APPEND(pass, pass_p->uavs, binding);
+                if (pass_p->uavs.num > max_uavs) {
+                    PL_ERR(gpu, "Too many UAVs in shader");
+                    goto error;
+                }
             }
         }
 
@@ -421,16 +412,16 @@ static ID3DBlob *shader_compile_glsl(pl_gpu gpu, pl_pass pass,
         sc_comp, &resources, active));
 
     // Allocate HLSL registers for each resource type
-    alloc_hlsl_reg_bindings(gpu, pass, pass_s, sc, sc_comp, resources,
-                            SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, stage);
-    alloc_hlsl_reg_bindings(gpu, pass, pass_s, sc, sc_comp, resources,
-                            SPVC_RESOURCE_TYPE_SEPARATE_IMAGE, stage);
-    alloc_hlsl_reg_bindings(gpu, pass, pass_s, sc, sc_comp, resources,
-                            SPVC_RESOURCE_TYPE_UNIFORM_BUFFER, stage);
-    alloc_hlsl_reg_bindings(gpu, pass, pass_s, sc, sc_comp, resources,
-                            SPVC_RESOURCE_TYPE_STORAGE_BUFFER, stage);
-    alloc_hlsl_reg_bindings(gpu, pass, pass_s, sc, sc_comp, resources,
-                            SPVC_RESOURCE_TYPE_STORAGE_IMAGE, stage);
+    static const spvc_resource_type res_types[] = {
+        SPVC_RESOURCE_TYPE_SAMPLED_IMAGE,
+        SPVC_RESOURCE_TYPE_SEPARATE_IMAGE,
+        SPVC_RESOURCE_TYPE_UNIFORM_BUFFER,
+        SPVC_RESOURCE_TYPE_STORAGE_BUFFER,
+        SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
+    };
+    for (int i = 0; i < PL_ARRAY_SIZE(res_types); i++)
+        if (!alloc_hlsl_reg_bindings(gpu, pass, pass_s, sc, sc_comp, resources, res_types[i], stage))
+            goto error;
 
     if (stage == GLSL_SHADER_COMPUTE) {
         // Check if the gl_NumWorkGroups builtin is used. If it is, we have to
@@ -445,12 +436,10 @@ static ID3DBlob *shader_compile_glsl(pl_gpu gpu, pl_pass pass,
             binding.stage = stage_to_spv(stage);
             binding.binding = pass_p->max_binding + 1;
 
-            // Allocate a CBV register matching the synthesized binding
-            binding.cbv.register_binding = binding.binding;
-            while (pass_s->cbvs.num <= binding.binding)
-                PL_ARRAY_APPEND(pass, pass_s->cbvs, HLSL_BINDING_NOT_USED);
-            pass_s->cbvs.elem[binding.binding] = HLSL_BINDING_NUM_WORKGROUPS;
-            if (binding.binding >=
+            // Allocate a CBV register for the buffer
+            binding.cbv.register_binding = pass_s->cbvs.num;
+            PL_ARRAY_APPEND(pass, pass_s->cbvs, HLSL_BINDING_NUM_WORKGROUPS);
+            if (pass_s->cbvs.num >
                     D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT) {
                 PL_ERR(gpu, "Not enough constant buffer slots for gl_NumWorkGroups");
                 goto error;
@@ -842,6 +831,11 @@ const struct pl_pass_t *pl_d3d11_pass_create(pl_gpu gpu,
         .max_binding = -1,
     };
 
+    for (int i = 0; i < params->num_descriptors; i++) {
+        pass_p->max_binding = PL_MAX(pass_p->max_binding,
+                                     params->descriptors[i].binding);
+    }
+
     if (params->type == PL_PASS_COMPUTE) {
         if (!pass_create_compute(gpu, pass, params))
             goto error;
@@ -861,16 +855,6 @@ const struct pl_pass_t *pl_d3d11_pass_create(pl_gpu gpu,
         PL_MAX(pass_p->main.samplers.num, pass_p->vertex.samplers.num),
         sizeof(*pass_p->sampler_arr));
     pass_p->uav_arr = pl_calloc(pass, pass_p->uavs.num, sizeof(*pass_p->uav_arr));
-
-    // Find the highest binding number used in `params->descriptors` if we
-    // haven't found it already. (If the shader was compiled fresh rather than
-    // loaded from cache, `pass_p->max_binding` should already be set.)
-    if (pass_p->max_binding == -1) {
-        for (int i = 0; i < params->num_descriptors; i++) {
-            pass_p->max_binding = PL_MAX(pass_p->max_binding,
-                                         params->descriptors[i].binding);
-        }
-    }
 
     // Build a mapping from binding numbers to descriptor array indexes
     int *binding_map = pl_calloc_ptr(pass, pass_p->max_binding + 1, binding_map);

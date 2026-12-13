@@ -204,7 +204,7 @@ ident_t sh_bind(pl_shader sh, pl_tex tex,
                 const char *name, const pl_rect2df *rect,
                 ident_t *out_pos, ident_t *out_pt);
 
-// Returns a macro that gives a vec2 holding the size of the texture `tex`, in
+// Returns a macro that gives an ivec2 holding the size of the texture `tex`, in
 // texels per unit of its sampling coordinates. `tex` is either bound to `sh` or
 // the sampler that `sh` takes as its input. Available as `${texSize: tex}` in
 // #pragma GLSL.
@@ -338,7 +338,7 @@ ident_t sh_median(pl_shader sh, const int N, uint8_t comps);
 // `bw x bh` edge-clamped texels of the (pre-bound) texture `tex`, starting
 // from the top-left pixel at `pos`, in row-major order.
 ident_t sh_tex_load_block(pl_shader sh, int bw, int bh, uint8_t comps,
-                          ident_t tex, const struct pl_tex_params *tpars);
+                          ident_t tex);
 
 // Defines `T f(ivec2 pos)`, returning the components `comps` of the 2x2
 // edge-clamped texels of the (pre-bound) texture `tex`: for each component, a

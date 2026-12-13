@@ -10,7 +10,7 @@
 #define MAX_FRAME_PASSES 256
 #define MAX_BLEND_PASSES 8
 #define MAX_BLEND_FRAMES 8
-#define MAX_MOTION_PASSES 32
+#define MAX_MOTION_PASSES 128
 
 struct plplay_args {
     const struct pl_render_params *preset;
